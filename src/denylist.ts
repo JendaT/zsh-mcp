@@ -13,9 +13,22 @@
  * Anti-bypass hygiene: canonicalize argv[0] and split on shell operators
  * before regex match. CVE-2024-6091 (AutoGPT) was bypassed by `/bin/./rm`.
  *
- * Two-pass matching: we check both the WHOLE canonicalized command AND
- * each segment, because some patterns (curl|sh, fork bomb) intentionally
- * span shell operators and would be destroyed by segment-splitting.
+ * Two matching passes, each over the whole command plus every segment:
+ *
+ *   Pass 1 blanks the contents of quoted regions and runs the full ruleset.
+ *     A command that merely mentions a dangerous string inside quotes -- a
+ *     git commit message, a heredoc, an echo -- no longer trips the list.
+ *
+ *   Pass 2 removes only the quote delimiters, keeps their contents, and runs
+ *     the `rawPattern` subset: the handful of rules where a quoted target is
+ *     still unacceptable. Those patterns are anchored to the start of a
+ *     command, so `rm -rf "/"` is blocked while `git commit -m "rm -rf /"`
+ *     is not -- the discriminator is whether the dangerous text IS the
+ *     command or merely an argument to some other one.
+ *
+ * Whole-command candidates exist because some patterns (curl|sh, fork bomb)
+ * intentionally span shell operators; per-segment candidates exist because a
+ * harmless prefix (`echo ok; rm -rf /`) must not hide the dangerous tail.
  */
 
 export interface DenylistMatch {
@@ -25,23 +38,73 @@ export interface DenylistMatch {
 }
 
 interface Rule {
+  /** Matched against text whose quoted regions have been blanked. */
   pattern: RegExp;
   description: string;
+  /**
+   * Optional "never, ever" variant, matched against text with quote
+   * delimiters removed but their contents intact. Anchor these to the start
+   * of a command (CMD_START) or a quoted mention of the pattern in someone
+   * else's argument list will match.
+   */
+  rawPattern?: RegExp;
 }
+
+/** A single flag token, long or short, including a bare `--` terminator. */
+const FLAG = String.raw`(?:--[a-z][a-z0-9-]*|--|-[a-zA-Z]+)`;
+
+/**
+ * One or more flag tokens, at least one of which requests recursion.
+ *
+ * `f` is deliberately NOT treated as recursion. Force-deleting a single file
+ * under a system path is not the catastrophe this list exists to prevent --
+ * SIP is the real boundary there -- and treating it as one blocked every
+ * `rm -f` on an absolute path.
+ */
+function flagsRequiring(recursiveFlag: string): string {
+  return String.raw`(?:${FLAG}\s+)*${recursiveFlag}\s+(?:${FLAG}\s+)*`;
+}
+
+const RM_FLAGS = flagsRequiring(String.raw`(?:--recursive|-[a-zA-Z]*[rR][a-zA-Z]*)`);
+const CHMOD_FLAGS = flagsRequiring(String.raw`(?:--recursive|-[a-zA-Z]*R[a-zA-Z]*)`);
+
+/**
+ * Root itself, or a system root.
+ *
+ * Every branch is guarded so it matches a whole path component. The bare-root
+ * branch in particular must be `/` followed by whitespace or end-of-string;
+ * an unguarded `\/` matches every absolute path there is.
+ *
+ * `/private` carves out the scratch subtrees -- `/tmp` is a symlink to
+ * `/private/tmp`, and `/private/var/folders` holds per-user temp dirs.
+ * Deleting the whole of `/private/tmp` is still blocked; deleting inside it
+ * is routine.
+ */
+const PRIVATE = String.raw`\/private(?!\/(?:tmp|var\/folders|var\/tmp)\/)`;
+const SYSTEM_ROOT = String.raw`(?:\/(?:\s|$)|\/\*|\/(?:System|Library|usr|bin|sbin)(?:\/|\s|$)|${PRIVATE}(?:\/|\s|$))`;
+
+/** `~`, `$HOME`, `${HOME}`, or `/Users/<name>` -- home itself, not paths inside it. */
+const HOME_ITSELF = String.raw`(?:~|\$\{?HOME\}?|\/Users\/[^/\s]+)\/?\s*$`;
+
+/** Optional `sudo`, `VAR=value`, and leading-path decoration before a binary name. */
+const CMD_START = String.raw`^(?:sudo\s+(?:-\S+\s+)*)?(?:[A-Za-z_]\w*=\S*\s+)*(?:\S*\/)?`;
 
 const RULES: Rule[] = [
   {
-    pattern: /\brm\s+(-[a-zA-Z]*[rRf]+[a-zA-Z]*\s+)+(\/|\/\*|\/System(\/|$)|\/Library(\/|$)|\/usr(\/|$)|\/bin(\/|$)|\/sbin(\/|$)|\/private(\/|$))/,
+    pattern: new RegExp(String.raw`\brm\s+${RM_FLAGS}${SYSTEM_ROOT}`),
+    rawPattern: new RegExp(CMD_START + String.raw`rm\s+${RM_FLAGS}${SYSTEM_ROOT}`),
     description: "Recursive delete of root or system roots (SIP doesn't cover all of these).",
   },
   {
-    // Block `rm -rf ~`, `rm -rf ~/`, `rm -rf $HOME`, `rm -rf $HOME/`, `rm -rf /Users/foo`, `rm -rf /Users/foo/`.
-    // Allow `rm -rf ~/Projects/...` — anything inside home is the user's call.
-    pattern: /\brm\s+(-[a-zA-Z]*[rRf]+[a-zA-Z]*\s+)+(~|\$HOME|\/Users\/[^/\s]+)\/?\s*$/,
+    // Block `rm -rf ~`, `rm -rf ~/`, `rm -rf $HOME`, `rm -rf /Users/foo`.
+    // Allow `rm -rf ~/Projects/...` -- anything inside home is the user's call.
+    pattern: new RegExp(String.raw`\brm\s+${RM_FLAGS}${HOME_ITSELF}`),
+    rawPattern: new RegExp(CMD_START + String.raw`rm\s+${RM_FLAGS}${HOME_ITSELF}`),
     description: "Recursive delete of $HOME itself (recursive deletes inside home are fine).",
   },
   {
     pattern: /\bdd\b[^\n]*\bof=\s*\/dev\/r?disk\d/,
+    rawPattern: new RegExp(CMD_START + String.raw`dd\b[^\n]*\bof=\s*\/dev\/r?disk\d`),
     description: "dd raw-write to a physical disk device.",
   },
   {
@@ -69,7 +132,7 @@ const RULES: Rule[] = [
     description: "Fork bomb.",
   },
   {
-    pattern: /\b(chmod|chown)\s+(-[a-zA-Z]*R[a-zA-Z]*\s+)[^\n]*\s+(\/|\/System|\/Library|\/usr|\/bin|\/sbin|\/private)(\/|\s|$)/,
+    pattern: new RegExp(String.raw`\b(?:chmod|chown)\s+${CHMOD_FLAGS}[^\n]*\s+${SYSTEM_ROOT}`),
     description: "Recursive chmod/chown rooted at system path — makes the OS unbootable.",
   },
   {
@@ -93,8 +156,7 @@ const RULES: Rule[] = [
 /**
  * Split a command line into segments on shell control operators.
  * Naive splitter — does NOT respect quoting. That's intentional and OK here:
- * the regexes match keywords, not literal strings inside quotes, and we'd
- * rather over-segment (more chances to catch) than under-segment.
+ * we'd rather over-segment (more chances to catch) than under-segment.
  */
 function splitSegments(command: string): string[] {
   return command
@@ -119,6 +181,21 @@ function canonicalize(s: string): string {
     .trim();
 }
 
+/**
+ * Blank the contents of quoted regions, keeping the delimiters so token
+ * structure survives. Over-stripping on unbalanced quotes is acceptable:
+ * it can only make pass 1 more permissive, and pass 2 backstops the rules
+ * where that would matter.
+ */
+function stripQuotedRegions(s: string): string {
+  return s.replace(/"(?:[^"\\]|\\.)*"/g, '""').replace(/'[^']*'/g, "''");
+}
+
+/** Remove quote delimiters, keep their contents. */
+function removeQuoteDelimiters(s: string): string {
+  return s.replace(/['"]/g, "");
+}
+
 export function checkDenylist(
   command: string,
   extraPatterns: RegExp[] = [],
@@ -131,25 +208,32 @@ export function checkDenylist(
     })),
   ];
 
-  // Two-pass: (1) the whole command, then (2) each segment.
-  // (1) catches patterns that intentionally span shell operators
-  //     (curl|sh pipelines, fork bombs).
-  // (2) catches patterns that target an individual command and would
-  //     be hidden if attackers prefix a harmless segment, e.g.
-  //     `echo ok; rm -rf /`.
-  const candidates: string[] = [canonicalize(command), ...splitSegments(command).map(canonicalize)];
+  const segments = [command, ...splitSegments(command)];
 
-  for (const candidate of candidates) {
+  const hit = (rule: Rule, pattern: RegExp, candidate: string): DenylistMatch => ({
+    pattern: pattern.source,
+    description: rule.description,
+    matchedSegment: candidate,
+  });
+
+  // Pass 1 — full ruleset, quoted contents blanked out.
+  for (const segment of segments) {
+    const candidate = stripQuotedRegions(canonicalize(segment));
     for (const rule of allRules) {
-      if (rule.pattern.test(candidate)) {
-        return {
-          pattern: rule.pattern.source,
-          description: rule.description,
-          matchedSegment: candidate,
-        };
+      if (rule.pattern.test(candidate)) return hit(rule, rule.pattern, candidate);
+    }
+  }
+
+  // Pass 2 — "never, ever" subset, quote delimiters removed but contents kept.
+  for (const segment of segments) {
+    const candidate = removeQuoteDelimiters(canonicalize(segment));
+    for (const rule of allRules) {
+      if (rule.rawPattern && rule.rawPattern.test(candidate)) {
+        return hit(rule, rule.rawPattern, candidate);
       }
     }
   }
+
   return null;
 }
 
