@@ -2,6 +2,8 @@
 
 An MCP server that runs commands in a real interactive login zsh on macOS.
 
+A solution I use because there doesn't seem to be any other super-solution out there.
+
 Most terminal MCP servers spawn `/bin/sh`, so none of your aliases, shell
 functions, or lazy-loaded version managers exist. This one spawns
 `/bin/zsh -l -i -c`, so `.zprofile` and `.zshrc` both source and commands
