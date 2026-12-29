@@ -31,8 +31,8 @@ Where this section and the rest of the document disagree, this section wins.
 - **Dependencies** updated. `npm audit` still reports zod 3 (needs the breaking
   upgrade to zod 4); input comes only from the local MCP client.
 
-Still open: #2 (`.mcpb`), #3 (test runner), #5 (research doc), #7 (load), zod 4.
-A LICENSE is only needed if the repository goes public.
+Still open: #2 (`.mcpb`), #3 (test runner), #4 (LICENSE; the README exists), #5
+(research doc), #7 (load), zod 4. #6 (committer identity) is fixed.
 
 ---
 

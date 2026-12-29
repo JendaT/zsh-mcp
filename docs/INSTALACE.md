@@ -33,11 +33,10 @@ kontejner ani omezení na složky. Může číst, měnit i mazat všechno, na co
    node --version
    ```
 
-2. Stáhni projekt a otestuj ho. Repozitář je soukromý, takže nejdřív přijmi
-   pozvánku na GitHubu.
+2. Stáhni projekt a otestuj ho:
 
    ```sh
-   git clone git@github.com:JendaT/zsh-mcp.git ~/Projects/MCP/zsh-mcp
+   git clone https://github.com/JendaT/zsh-mcp.git ~/Projects/MCP/zsh-mcp
    cd ~/Projects/MCP/zsh-mcp
    npm ci
    npm test

@@ -33,7 +33,7 @@ for giving regular Claude Desktop chats access to your Mac.
 ## Install
 
 ```sh
-git clone git@github.com:JendaT/zsh-mcp.git ~/Projects/MCP/zsh-mcp
+git clone https://github.com/JendaT/zsh-mcp.git ~/Projects/MCP/zsh-mcp
 cd ~/Projects/MCP/zsh-mcp
 npm ci
 npm test
