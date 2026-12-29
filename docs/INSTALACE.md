@@ -26,6 +26,10 @@ kontejner ani omezení na složky. Může číst, měnit i mazat všechno, na co
 
 ## Instalace
 
+Potřebuješ jen Node a git. Zsh instalovat nemusíš, je součástí každého Macu. Je
+jedno, jaký terminál nebo shell používáš, jen aliasy z bash nebo fish se
+nenačtou.
+
 1. Ověř, že máš Node 20 nebo novější. Pokud ne, nainstaluj ho přes
    `brew install node`.
 
