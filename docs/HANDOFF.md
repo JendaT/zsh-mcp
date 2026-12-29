@@ -3,8 +3,36 @@
 **Project root:** `~/Projects/MCP/zsh-mcp/`
 **Entry point:** `dist/index.js` (built from `src/`, `npm run build`)
 **Registered in Claude Desktop as:** `zsh`
-**Status:** v0.1.0, deployed and in daily use since 2026-06-25
+**Status:** v0.2.0; in daily use since 2026-06-25
 **Handoff written:** 2026-08-22
+
+---
+
+## Update 2026-12-29: review and v0.2.0
+
+Where this section and the rest of the document disagree, this section wins.
+
+- **Denylist rewritten.** The regexes missed 21 of 21 realistic variants tried
+  in the review: anything on a second line, a later argument (`rm -rf ./build /`),
+  `~/*`, `ssh host '...'`, `diskutil apfs deleteContainer`. `src/shell-parse.ts`
+  now splits a line into the commands it would start and `src/denylist.ts` judges
+  each by name and arguments. This also settles Bug 3 below: a quoted mention is
+  just an argument to another command.
+- **A stopped command could run the next one.** Interactive zsh ignores SIGTERM,
+  so on timeout `a; b` had `a` killed and `b` started, for up to 2 s. zsh itself
+  is now killed first.
+- **Background jobs** no longer hold up a call past its timeout.
+- **Cancel and client disconnect** now stop the running command.
+- **Output logs.** v0.1 wrote every command's output to a world-readable file in
+  the temp folder and never deleted it. Now only truncated output is saved, in
+  `~/Library/Caches/zsh-mcp/`, private and pruned after 7 days. Leftovers from
+  v0.1 are removed at startup.
+- **A missing `cwd`** returns a clear message instead of a bare `-1`.
+- **Dependencies** updated. `npm audit` still reports zod 3 (needs the breaking
+  upgrade to zod 4); input comes only from the local MCP client.
+
+Still open: #2 (`.mcpb`), #3 (test runner), #5 (research doc), #7 (load), zod 4.
+A LICENSE is only needed if the repository goes public.
 
 ---
 
