@@ -1,6 +1,6 @@
 {
   "name": "zsh-mcp",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Permissive zsh-first MCP server for macOS Claude Desktop",
   "private": true,
   "type": "module",
@@ -12,7 +12,8 @@
     "build": "tsc",
     "dev": "tsc --watch",
     "start": "node dist/index.js",
-    "clean": "rm -rf dist"
+    "clean": "rm -rf dist",
+    "test": "npm run build && node smoke.mjs && node mcp-smoke.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.29.0",

@@ -25,10 +25,11 @@ import {
   MAX_TIMEOUT_MS,
 } from "./exec.js";
 import { parseExtraPatterns } from "./denylist.js";
+import { pruneOldLogs } from "./output.js";
 import { log } from "./log.js";
 
 const SERVER_NAME = "zsh-mcp";
-const SERVER_VERSION = "0.1.0";
+const SERVER_VERSION = "0.2.0";
 
 /**
  * Parse `--denylist-add <pattern>` flags from argv (supports multiple).
@@ -68,6 +69,7 @@ async function main() {
         "Default timeout 300s, max 3600s. A small catastrophic-only denylist blocks " +
         "things like `rm -rf /`, `dd of=/dev/disk*`, and `csrutil disable`; everything " +
         "else (incl. `rm -rf node_modules`, `git reset --hard`) is allowed.",
+      annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
       inputSchema: {
         command: z.string().min(1).describe("The shell command to execute."),
         cwd: z.string().optional().describe("Working directory. Defaults to $HOME."),
@@ -84,13 +86,14 @@ async function main() {
           .describe("Extra environment variables overlaid on the parent env."),
       },
     },
-    async ({ command, cwd, timeout_ms, env }) => {
+    async ({ command, cwd, timeout_ms, env }, { signal }) => {
       const result = await execute({
         command,
         cwd,
         timeoutMs: timeout_ms,
         env,
         extraDenyPatterns,
+        signal,
       });
 
       const structured = {
@@ -101,6 +104,7 @@ async function main() {
         truncated: result.truncated,
         terminated_by: result.terminatedBy,
         full_log_path: result.fullLogPath,
+        note: result.note,
       };
 
       // Mirror as JSON text in content[] because Claude Desktop does NOT
@@ -121,6 +125,7 @@ async function main() {
       description:
         "Returns the resolved environment after .zshrc/.zprofile would source. " +
         "Useful for debugging 'why didn't my alias work' without running 5 separate commands.",
+      annotations: { readOnlyHint: true },
       inputSchema: {},
     },
     async () => {
@@ -132,7 +137,6 @@ async function main() {
             print -r -- "  \\"shell\\": \\"$ZSH_NAME ($ZSH_VERSION)\\","; \
             print -r -- "  \\"login_shell\\": $([[ -o login ]] && echo true || echo false),"; \
             print -r -- "  \\"interactive\\": $([[ -o interactive ]] && echo true || echo false),"; \
-            print -r -- "  \\"zshrc_sourced\\": $([[ -n \\"$_ZSHRC_LOADED\\" ]] && echo true || echo false),"; \
             print -r -- "  \\"user\\": \\"$USER\\","; \
             print -r -- "  \\"home\\": \\"$HOME\\","; \
             print -r -- "  \\"cwd\\": \\"$PWD\\","; \
@@ -158,6 +162,7 @@ async function main() {
       description:
         "Returns macOS version, CPU arch, available shells, and Homebrew prefix. " +
         "Useful when a tool needs to reason about Apple Silicon vs Intel paths.",
+      annotations: { readOnlyHint: true },
       inputSchema: {},
     },
     async () => {
@@ -203,18 +208,24 @@ async function main() {
 
   // ---------- wire transport + cleanup ----------
   const transport = new StdioServerTransport();
-  transport.onclose = () => {
-    log.info("transport closed; killing live children");
-    killAllLiveChildren();
-  };
 
-  const onSignal = (sig: string) => {
-    log.info(`received ${sig}; shutting down`);
-    killAllLiveChildren();
-    setTimeout(() => process.exit(0), 250).unref();
+  let shuttingDown = false;
+  const shutDown = async (why: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    log.info(`${why}; shutting down`);
+    await killAllLiveChildren();
+    process.exit(0);
   };
-  process.on("SIGTERM", () => onSignal("SIGTERM"));
-  process.on("SIGINT",  () => onSignal("SIGINT"));
+  process.on("SIGTERM", () => void shutDown("received SIGTERM"));
+  process.on("SIGINT", () => void shutDown("received SIGINT"));
+  // The SDK's stdio transport does not report a client that simply went away.
+  process.stdin.on("end", () => void shutDown("client disconnected"));
+  process.stdin.on("close", () => void shutDown("client disconnected"));
+
+  void pruneOldLogs().then((removed) => {
+    if (removed > 0) log.info("removed old output logs", { removed });
+  });
 
   await server.connect(transport);
   log.info(`${SERVER_NAME} v${SERVER_VERSION} ready on stdio`);
